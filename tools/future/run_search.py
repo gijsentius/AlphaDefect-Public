@@ -437,7 +437,7 @@ def run(a) -> None:
     a.k_shard = k
     a.room_set = set(a.rooms.split(","))
     a.act_set = {int(x) for x in a.acts.split(",")} if a.acts else None
-    a.req_extra_d = json.loads(a.req_extra) if a.req_extra else {}     # 实机与推演的 reset 都带（base 传给 _world_reqs）
+    a.req_extra_d = json.loads(a.req_extra) if a.req_extra else {}     # 推演 reset 会通过 public_req 过滤特权键
     a.all_rooms = "all" in a.room_set           # 所有战斗都搜（普通怪、精英、Boss，以及没有战斗快照的战斗）
     os.makedirs(a.out, exist_ok=True)
     seeds = json.loads(Path(a.seeds).read_text(encoding="utf-8"))["seeds"][: a.runs]
@@ -496,7 +496,7 @@ def parse(argv: list[str] | None = None):
     ap.add_argument("--max-depth", type=int, default=200)
     ap.add_argument("--no-reseed-rewards", action="store_true", help="推演的 reseed 不换战后奖励（复现 2026-11-17 以前带漏口的结果）")
     ap.add_argument("--map-bias", default="", help="选路偏置：节点类型=加分（对数概率上），逗号分隔，如 Elite=1.0；局外适应搜索的探针（2026-11-17）")
-    ap.add_argument("--req-extra", default="", help='reset 另加的键（JSON），如 \'{"obs_format": 28}\' 给格式 28 时练的检查点（同 ability_test --req-extra，2026-11-21）')
+    ap.add_argument("--req-extra", default="", help='reset 另加的键（JSON），如 \'{"obs_format": 28}\' 给格式 28 时练的检查点；公开搜索不支持 privileged、future_content、oracle')
     ap.add_argument("--replays", default="", help="每局另存整局回放到这个目录（胜率小模型的带搜索数据）；默认不存")
     ap.add_argument("--labels", action="store_true",
                     help="每个搜过的根写一行到 labels_s<分片>.jsonl：根帧原始字节与改进后的分布（训练中用搜索的试点，sts2rl/search_kl.py 读）")

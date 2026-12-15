@@ -3,10 +3,12 @@
 
     .venv/bin/python -I tools/test_search_public.py
 """
+import socket
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'python'), str(Path(__file__).resolve().parent),
                 str(Path(__file__).resolve().parent / 'future')]
@@ -15,6 +17,7 @@ import torch
 torch.set_num_threads(1)
 from sts2env.protocol import Obs, TokenKind
 from sts2rl.features import Ragged, collate_ragged
+from sts2rl import infer
 import boss_pimc
 import sim_pimc as X
 import run_search as RS
@@ -93,6 +96,41 @@ class SearchPublicTest(unittest.TestCase):
                 ev._ragged([observation(), observation(k)], [1, 1])
         ok = X.ModelEvaluator(None, strip_priv=False)._ragged([observation(TokenKind.FUTURE_CONTENT)], [1])     # 不清特权的估值照旧
         self.assertEqual(int((ok.tok_ints[:, 0] == TokenKind.FUTURE_CONTENT).sum()), 1)
+
+
+    def test_remote_evaluator_public_wire(self):
+        for strip in (True, False):
+            with self.subTest(strip_priv=strip):
+                client, peer = socket.socketpair()
+                with client, peer:
+                    client.settimeout(1)
+                    peer.settimeout(1)
+                    # Replace only socket creation; use the actual InferClient and
+                    # wire codec. Pre-send the tiny fake server response.
+                    class ConnectedSocket:
+                        def connect(self, path):
+                            pass
+
+                        def __getattr__(self, attr):
+                            return getattr(client, attr)
+
+                    with patch.object(infer.socket, "socket", return_value=ConnectedSocket()):
+                        ev = X.RemoteEvaluator("unused", strip_priv=strip)
+                    if strip:
+                        for k in (TokenKind.FUTURE_CONTENT, TokenKind.ORACLE):
+                            with self.assertRaises(AssertionError):
+                                ev.forward([observation(), observation(k)], [1, 1])
+                        self.assertEqual(ev.client.n_req, 0)
+                    o = observation(None if strip else TokenKind.ORACLE)
+                    infer._send(peer, infer.T_INFER, [infer._RESP.pack(1, 2), bytes(12)])
+                    ev.forward([o], [1])
+                    kind, body = infer._recv_msg(peer)
+                    self.assertEqual(kind, infer.T_INFER)
+                    self.assertEqual(infer._REQ.unpack_from(body)[3], int(not strip))
+                    decoded = infer.decode_ragged(body)
+                    np.testing.assert_array_equal(decoded.tok_ints, o.tok_ints)
+                    np.testing.assert_array_equal(decoded.tok_feats, o.tok_feats)
+                    np.testing.assert_array_equal(decoded.tok_priv, np.zeros_like(o.tok_priv) if strip else o.tok_priv)
 
 
 if __name__ == '__main__': unittest.main(verbosity=2)

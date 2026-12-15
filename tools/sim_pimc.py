@@ -269,7 +269,7 @@ class ModelEvaluator(Evaluator):
 
 class RemoteEvaluator(ModelEvaluator):
     """同 ModelEvaluator，前向交给共用推理进程（sts2rl.infer.serve，经 Unix 套接字 path）：一台机器只载一份模型，
-    各搜索分片的帧在推理进程里合成大批。strip_priv 时不发特权特征（推理进程补 0，等价于清零）。"""
+    各搜索分片的帧在推理进程里合成大批。strip_priv 时不发送 tok_priv（服务端补 0）。普通记录仍会序列化，所以发送前还必须拒绝类型 17/20。"""
 
     def __init__(self, path: str, policy_mode: int = MODE_RUN, value_mode: int = MODE_COMBAT, strip_priv: bool = True):
         import torch
