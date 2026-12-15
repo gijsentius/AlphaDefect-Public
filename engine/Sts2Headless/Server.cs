@@ -36,7 +36,7 @@ namespace Sts2Headless;
 /// 整局 reset 带 "auto_gold":false 时，金币奖励不再自动领，作为奖励界面的“领奖励”候选交给策略（RewardsFlow.AutoGold，不带时照旧自动领）。
 /// 出错时返回 int32 -1 帧头 + UTF-8 错误信息，进程保持可用。
 /// 现场记录（2026-10-27 起）：一局卡住或出错时，往标准错误（引擎日志）写一行 "[stuck-detail] " / "[error-detail] " + JSON：
-/// 卡住原因、游戏报错全文（含调用栈）、这一局的 reset 请求原文、reset 之后依次走的动作（中途 reseed 记为 {"reseed": 种子}），
+/// 卡住原因、游戏报错全文（含调用栈）、这一局的 reset 请求（记录有效的 rewards 设置）、reset 之后依次走的动作（中途 reseed 记录有效的 rewards 设置），
 /// 照着重放就能复现（同一程序集下引擎是确定的）。每局最多写一次。
 /// </summary>
 public static class Server
@@ -51,7 +51,7 @@ public static class Server
         bool labels = false, snapshots = false, inCombat = false;
         string? line;
         var timing = new Dictionary<string, (double ms, int n)>();
-        string? lastReset = null;               // 这一局的 reset 请求原文（现场记录用）
+        string? lastReset = null;               // 这一局的 reset 请求（现场记录用）
         var tape = new List<object>();          // reset 之后走过的动作
         bool detailLogged = false;
         void Detail(string tag, Dictionary<string, object?> what)
@@ -103,9 +103,7 @@ public static class Server
                 var d = run.GetDecision();
                 if (d.Kind is not (DecisionKind.GameOver or DecisionKind.Stuck) && d.Choices.Count > 0)
                 {
-                    RunSession.Reseed(rsd.GetUInt32(), KeepTop(req));
-                    if (ReseedRewardsOn(req)) RunSession.ReseedRewards(rsd.GetUInt32());
-                    if (record) tape.Add(ReseedNote(rsd.GetUInt32(), req));
+                    ApplyReseed(rsd.GetUInt32(), req, record);
                     if (req.TryGetProperty("first", out var fst) && fst.ValueKind == JsonValueKind.Number)
                     {
                         if (record) tape.Add(fst.GetInt32());
@@ -120,8 +118,27 @@ public static class Server
             ? r.ValueKind == JsonValueKind.True : RewardsDefault;
         // reseed 是否保留已知的抽牌堆顶（"keep_top":true，见 RunSession.Reseed）；现场动作带里记成 {"reseed":种子,"keep_top":1}
         static bool KeepTop(JsonElement req) => req.TryGetProperty("keep_top", out var kt) && kt.ValueKind == JsonValueKind.True;
-        static Dictionary<string, uint> ReseedNote(uint seed, JsonElement req) =>
-            KeepTop(req) ? new() { ["reseed"] = seed, ["keep_top"] = 1 } : new() { ["reseed"] = seed };
+        void ApplyReseed(uint seed, JsonElement req, bool record)
+        {
+            bool keepTop = KeepTop(req), rewards = ReseedRewardsOn(req);
+            RunSession.Reseed(seed, keepTop);
+            if (rewards) RunSession.ReseedRewards(seed);
+            if (record)
+            {
+                var note = new Dictionary<string, object> { ["reseed"] = seed, ["rewards"] = rewards };
+                if (keepTop) note["keep_top"] = 1; // 保留现有动作带格式
+                tape.Add(note);
+            }
+        }
+        // reset 尾部也可以直接 reseed；记录当时的有效值，不依赖重放环境的旧哨兵。
+        static string ResetNote(string raw, JsonElement req)
+        {
+            if (!req.TryGetProperty("reseed", out var rsd) || rsd.ValueKind != JsonValueKind.Number)
+                return raw;
+            var note = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(raw)!;
+            note["rewards"] = JsonSerializer.SerializeToElement(ReseedRewardsOn(req));
+            return JsonSerializer.Serialize(note);
+        }
         // 存快照：服务端的会话状态（当前局、当前决策、各开关、现场记录）随快照一起存，恢复时一起取回
         byte[] SnapshotReply(int slot)
         {
@@ -192,7 +209,7 @@ public static class Server
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     if (op == "reset")
                     {
-                        lastReset = line; tape.Clear(); detailLogged = false; GodotShim.LastErrorFull = "";   // 报错全文只留这一局的
+                        lastReset = ResetNote(line, req); tape.Clear(); detailLogged = false; GodotShim.LastErrorFull = "";   // 报错全文只留这一局的
                         run?.Dispose();
                         run = null; decision = null;   // 开局失败时不能留着已释放的旧会话
                         labels = req.TryGetProperty("labels", out var lb) && lb.GetBoolean();
@@ -259,9 +276,7 @@ public static class Server
                     {
                         // 确定化（搜索用）：只换随机数、重洗抽牌堆，不走一步；返回的仍是当前决策的观测
                         if (run == null || decision == null) throw new InvalidOperationException("尚未 reset");
-                        RunSession.Reseed(req.GetProperty("seed").GetUInt32(), KeepTop(req));
-                        if (ReseedRewardsOn(req)) RunSession.ReseedRewards(req.GetProperty("seed").GetUInt32());
-                        tape.Add(ReseedNote(req.GetProperty("seed").GetUInt32(), req));
+                        ApplyReseed(req.GetProperty("seed").GetUInt32(), req, record: true);
                         Time("reseed", sw);
                     }
                     else if (op == "resolve")
