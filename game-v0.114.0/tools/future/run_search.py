@@ -30,6 +30,7 @@ import base64
 import json
 import os
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -38,6 +39,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boss_pimc  # noqa: E402
+from run_provenance import bind_manifest, experiment_manifest, shard_lock  # noqa: E402
 from sts2rl.actor import cand_name  # noqa: E402
 from sts2rl.replay import describe  # noqa: E402
 import tree_search as T  # noqa: E402
@@ -47,19 +49,24 @@ MODE_COMBAT = 0
 EXTRA = {"loop_cut": True, "stall_turns": 20}       # 同常规评测与 /root/future-c/c_games.sh
 
 
-def save_replay(rec_dir: str, version, seed: str, result: dict, steps: list[str], arm: str) -> None:
+def save_replay(rec_dir: str, version, seed: str, result: dict, steps: list[str], arm: str, experiment_id: str) -> None:
     """同 evaluator.save_replay（第一行概要、之后每行一步，先写临时文件再改名），概要多记 arm 与 source。"""
     import gzip
     os.makedirs(rec_dir, exist_ok=True)
     head = {"version": version, "seed": seed, "time": time.time(), "win": result["win"], "floor": result["floor"], "act": result["act"],
-            "combats": result["combats"], "steps": len(steps), "arm": arm, "source": "run_search --replays"}
+            "combats": result["combats"], "steps": len(steps), "arm": arm, "experiment_id": experiment_id, "source": "run_search --replays"}
     name = f"v{version}_{seed}"
-    tmp = os.path.join(rec_dir, f".{name}.tmp")
-    with gzip.open(tmp, "wt", encoding="utf-8") as f:
-        f.write(json.dumps(head, ensure_ascii=False) + "\n")
-        for x in steps:
-            f.write(x + "\n")
-    os.replace(tmp, os.path.join(rec_dir, f"{name}.jsonl.gz"))
+    with tempfile.NamedTemporaryFile(dir=rec_dir, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:
+            f.write(json.dumps(head, ensure_ascii=False) + "\n")
+            for x in steps:
+                f.write(x + "\n")
+        os.replace(tmp, os.path.join(rec_dir, f"{name}.jsonl.gz"))
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def kl_target(keys: list, p: np.ndarray, res: dict, lam: float, min_visits: int):
@@ -107,6 +114,13 @@ class RunTreeRunner(T.TreeRunner):
         self.vocab = Catalog().vocab
 
     # ---------------------------------------------------------------- 模拟（tree_search._simulate 的整局版）
+
+    def _world_reqs(self, j: int, w: dict, base: dict, hist: list[int]) -> list[dict]:
+        reqs = super()._world_reqs(j, w, base, hist)
+        if not getattr(self.a, "reseed_rewards", True):
+            # Omission falls back to the engine's reseed_rewards.on sentinel.
+            reqs[-1]["rewards"] = False
+        return reqs
 
     def _path_reward(self, w: dict, o) -> None:
         """这一帧相对上一帧拿到的奖励，累加进 w["acc"]（同 actor 的记法）。"""
@@ -394,7 +408,7 @@ class RunTreeRunner(T.TreeRunner):
                 if self.lab is not None and in_fight and not (cm or hy):
                     tgt = kl_target(keys, p, res, a.lam, a.min_visits)
                     if tgt is not None:
-                        self.lab.write(json.dumps({"v": self.version, "seed": seed, "step": nsteps, "room": room, "act": fight["act"] if fight else None,
+                        self.lab.write(json.dumps({"v": self.version, "seed": seed, "experiment_id": a.experiment_id, "step": nsteps, "room": room, "act": fight["act"] if fight else None,
                                                    "frame": base64.b64encode(raw).decode(), "tgt": [round(float(x), 6) for x in tgt],
                                                    "greedy": greedy, "best": int(res["best"])}) + "\n")
                 st = fight if in_fight else macro
@@ -427,9 +441,29 @@ class RunTreeRunner(T.TreeRunner):
                 b["hp_lost"] += f["hp0"] - f["hp1"]; b["n_done"] += 1
         out["by_room"] = by_room
         if rsteps is not None and err is None:
-            save_replay(a.replays, self.version, seed, {"win": win, "floor": out["floor"], "act": out["act"], "combats": []}, rsteps,
-                        arm=f"search:{a.rooms}:{a.sims}")
+            save_replay(a.replay_dir, self.version, seed, {"win": win, "floor": out["floor"], "act": out["act"], "combats": []}, rsteps,
+                        arm=f"search:{a.rooms}:{a.sims}", experiment_id=a.experiment_id)
         return out
+
+
+def checked_seeds(path: Path, experiment_id: str, allowed: set, *, allow_repeated: bool = False) -> set:
+    seen = set()
+    if path.exists():
+        with path.open(encoding="utf-8") as lines:
+            for lineno, line in enumerate(lines, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                    seed = row["seed"]
+                    valid = (row["experiment_id"] == experiment_id and seed in allowed
+                             and (allow_repeated or seed not in seen))
+                except (KeyError, TypeError, ValueError):
+                    valid = False
+                if not valid:
+                    raise ValueError(f"{path}:{lineno}: incompatible, duplicated or incomplete experiment record")
+                seen.add(seed)
+    return seen
 
 
 def run(a) -> None:
@@ -439,37 +473,56 @@ def run(a) -> None:
     a.act_set = {int(x) for x in a.acts.split(",")} if a.acts else None
     a.req_extra_d = json.loads(a.req_extra) if a.req_extra else {}     # 实机与推演的 reset 都带（base 传给 _world_reqs）
     a.all_rooms = "all" in a.room_set           # 所有战斗都搜（普通怪、精英、Boss，以及没有战斗快照的战斗）
-    os.makedirs(a.out, exist_ok=True)
+    if not 0 <= k < n:
+        raise ValueError(f"Invalid shard: {a.shard}")
+    manifest = experiment_manifest(a, boss_pimc.REPO, n)
+    a.experiment_id = manifest["experiment_id"]
+    out = Path(a.out)
+    bind_manifest(out, manifest)
+    if a.replays:
+        a.replay_dir = Path(a.replays) / a.experiment_id
+        bind_manifest(a.replay_dir, manifest)
+    with shard_lock(out, k):
+        _run_shard(a, out, k, n)
+
+
+def _run_shard(a, out: Path, k: int, n: int) -> None:
     seeds = json.loads(Path(a.seeds).read_text(encoding="utf-8"))["seeds"][: a.runs]
-    todo = [s for i, s in enumerate(seeds) if i % n == k]
-    res_path = Path(a.out) / f"runs_s{k}.jsonl"
-    done = set()
-    if res_path.exists():
-        for l in open(res_path, encoding="utf-8"):
-            if l.strip():
-                done.add(json.loads(l)["seed"])
-    todo = [s for s in todo if s not in done]
+    if len(seeds) != len(set(seeds)):
+        raise ValueError("Selected seed pool contains duplicate seeds")
+    todo = [seed for i, seed in enumerate(seeds) if i % n == k]
+    res_path = out / f"runs_s{k}.jsonl"
+    labels_path = out / f"labels_s{k}.jsonl"
+    done = checked_seeds(res_path, a.experiment_id, set(todo))
+    if labels_path.exists():
+        checked_seeds(labels_path, a.experiment_id, done, allow_repeated=True)
+    todo = [seed for seed in todo if seed not in done]
     print(f"分片 {k}/{n}：{len(todo)} 局待打（搜索房间 {a.rooms}，{a.sims} 次模拟，λ {a.lam}{'，reset 另加 ' + json.dumps(a.req_extra_d) if a.req_extra_d else ''}）", flush=True)
     if not todo:
         return
     R = RunTreeRunner(a)
-    R.lab = open(Path(a.out) / f"labels_s{k}.jsonl", "a", encoding="utf-8") if a.run_labels else None
-    fh = open(res_path, "a", encoding="utf-8")
     t0 = time.time()
     try:
-        for i, s in enumerate(todo):
-            R.acc = {}
-            res = R.play_run(s)
-            res["tree"] = {kk: R.acc.get(kk, 0) for kk in ("sims", "evals", "term", "err", "nodes", "chance", "roll")}
-            fh.write(json.dumps(res, ensure_ascii=False) + "\n"); fh.flush()
-            if R.lab is not None:
-                R.lab.flush()
-            if i % 5 == 0:
-                print(f"{time.strftime('%H:%M:%S')} 分片 {k}：{i + 1}/{len(todo)}，{time.time() - t0:.0f} 秒", flush=True)
+        with res_path.open("a", encoding="utf-8") as fh:
+            if a.run_labels:
+                R.lab = labels_path.open("a", encoding="utf-8")
+            for i, seed in enumerate(todo):
+                R.acc = {}
+                res = R.play_run(seed)
+                res["tree"] = {key: R.acc.get(key, 0) for key in ("sims", "evals", "term", "err", "nodes", "chance", "roll")}
+                res["experiment_id"] = a.experiment_id
+                if R.lab is not None:
+                    R.lab.flush()
+                fh.write(json.dumps(res, ensure_ascii=False) + "\n")
+                fh.flush()
+                if i % 5 == 0:
+                    print(f"{time.strftime('%H:%M:%S')} {k}: {i + 1}/{len(todo)}, {time.time() - t0:.0f} s", flush=True)
     finally:
-        R.close()
-        if R.lab is not None:
-            R.lab.close()
+        try:
+            if R.lab is not None:
+                R.lab.close()
+        finally:
+            R.close()
     print("完", flush=True)
 
 

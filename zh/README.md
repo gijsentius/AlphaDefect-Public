@@ -32,3 +32,9 @@ These are the project's original records, copied unchanged except for redacted m
 | `README_原版.md` | The working repository's original README (build and run commands) | [docs/17](../docs/17_code_map.md) |
 
 Omitted on purpose: the bilingual briefing pack for presenting the project, all livestream documents (live bridge, stream layout and daemon, SL mode, YouTube research, worked SL lines, the earlier live search plan) except, on branch `game-v0.113.0`, `直播树搜索.md`, a document about the owner's network and proxy setup, the data-evacuation tooling and notes for the owner's cloud storage, a dashboard password file, and the working repository's agent-instruction file (its useful rules are summarized in [docs/16](../docs/16_how_the_project_was_run.md)).
+
+### 整局搜索：保留玩家已知的抽牌堆顶
+
+使用 C# v0.113.1 或 v0.114.0 时，在对应版本目录运行 `tools/future/run_search.py`，可加 `--keep-top`，保留玩家已知的牌在抽牌堆顶的位置，只对其余部分重新采样。选项默认关闭，保持已发表搜索实验的口径，不改变训练或检查点格式。战后奖励默认仍重新采样；显式指定 `--no-reseed-rewards` 后，即使引擎目录存在 `reseed_rewards.on` 也不采样。
+
+每个对照组使用新的 `--out`。输出中的 `experiment.json` 记录搜索设置、分片数、种子池、权重、代码和引擎输入；结果与标签的每条记录均带有同一 `experiment_id`。续跑须使用相同配置，也须保持运行环境和设备设置不变。没有清单的历史输出不能直接续跑。如果中断留下不完整的结果，或标签已写入而对应结果尚未写入，请另建目录，不要在这些文件上继续追加。回放在 `<replays>/<experiment_id>/` 下；不同实验可共用父目录，但不会写入同一个实验子目录。清单一致不等于更换硬件或原生运行时后仍可逐位复现。
