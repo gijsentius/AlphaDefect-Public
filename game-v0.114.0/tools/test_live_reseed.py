@@ -30,18 +30,38 @@ class _Worker:
 
 
 class LiveReseedTest(unittest.TestCase):
+    def test_invalid_setting(self):
+        for key in ("reseed_rewards", "keep_top"):
+            for value in ("false", 0, None):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    H.HeadlessSearchConfig.from_dict({key: value})
+
     def test_tree_live_world_reqs(self):
+        for settings in ({}, {"keep_top": True}, {"reseed_rewards": False},
+                         {"reseed_rewards": False, "keep_top": True}):
+            with self.subTest(settings=settings):
+                self.check_tree_live_world_reqs(settings)
+
+    def check_tree_live_world_reqs(self, settings):
         t = TreeSearchAdvisor.__new__(TreeSearchAdvisor)
+        t.config = H.HeadlessSearchConfig.from_dict(settings)
         t._run, t.mirror_extra, t._run_no, t.wroot = dict(RUN), {}, 1, [None]
         for hist in ([0, 1], [0, 1, 2]):        # first call (reset + replay + snapshot), then restore + new step only
             t._hist = hist
             rs = [r for r in t._world_reqs(0, {"seed": 9, "cand": 1}) if "reseed" in r]
             self.assertEqual(len(rs), 1)
-            self.assertIs(rs[0]["rewards"], True)
-            self.assertIs(rs[0]["keep_top"], True)
+            self.assertIs(rs[0]["rewards"], settings.get("reseed_rewards", True))
+            self.assertIs(rs[0]["keep_top"], settings.get("keep_top", False))
 
     def test_headless_pimc_worlds(self):
+        for settings in ({}, {"keep_top": True}, {"reseed_rewards": False},
+                         {"reseed_rewards": False, "keep_top": True}):
+            with self.subTest(settings=settings):
+                self.check_headless_pimc_worlds(settings)
+
+    def check_headless_pimc_worlds(self, settings):
         a = H.HeadlessSearchAdvisor.__new__(H.HeadlessSearchAdvisor)
+        a.config = H.HeadlessSearchConfig.from_dict(settings)
         a._workers, a._run, a._hist, a._clock = [_Worker(), _Worker()], dict(RUN), [0, 1, 2], lambda: 0.0
         a.P = SimpleNamespace(leaf=0)
         a._pimc = {"enemy_left": lambda f: 1}
@@ -51,8 +71,8 @@ class LiveReseedTest(unittest.TestCase):
         sent = [r for w in a._workers for r in w.sent]
         self.assertEqual(len(sent), 4)
         for r in sent:
-            self.assertIs(r["rewards"], True)
-            self.assertIs(r["keep_top"], True)
+            self.assertIs(r["rewards"], settings.get("reseed_rewards", True))
+            self.assertIs(r["keep_top"], settings.get("keep_top", False))
             self.assertEqual(r["replay"], [0, 1, 2])
         self.assertTrue(all(w.error for w in worlds))
 
