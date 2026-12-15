@@ -61,6 +61,8 @@ python -I tools/ability_test.py --character IRONCLAD --ckpt ../weights/files_v6/
 Run the regression tests with `PYTHONPATH=python python -m unittest discover -s tests -v`; add `STS2_TEST_REAL_ENGINE=1` after building to exercise both reset modes against the real engine.
 
 
+The C# engine supports the opt-in reset option `{"canonical_draw": true}` (see [engine notes](../docs/22_engine_updates.md)). This orders tied, distinguishable copies in the hidden draw-pile token list by public content. It does not change draw mechanics, automatically migrate any checkpoint, or enable the option by default for training or evaluation.
+
 ## Checks
 
 Reference engine: the top level of this repository built for v0.113.1. Details and the remaining differences are in `适配报告.md`.
