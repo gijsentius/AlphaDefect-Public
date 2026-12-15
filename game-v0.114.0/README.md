@@ -46,6 +46,8 @@ dotnet bin/Release/net9.0/Sts2Headless.dll selfcheck
 
 Run the Python tools from inside `game-v0.114.0/` so that they pick up this folder's `engine/` and catalog.
 
+The C# engine supports the opt-in reset option `{"canonical_draw": true}` (see [engine notes](../docs/22_engine_updates.md)). This orders tied, distinguishable copies in the hidden draw-pile token list by public content. It does not change draw mechanics, automatically migrate any checkpoint, or enable the option by default for training or evaluation.
+
 ## Checks
 
 Reference engine: the top level of this repository built for v0.113.1. Details and the remaining differences are in `适配报告.md`.

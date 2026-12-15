@@ -41,11 +41,18 @@ def cards(node):
             yield from cards(v)
 
 
-def records(o):
-    """The frame's token records as a sorted list, each sub-token's owner index (column 3) replaced by its owner's record."""
-    t = [tuple(r) for r in o.tok_ints.tolist()]
-    return sorted(r[:3] + ((t[r[3]] if r[0] != 4 and 0 <= r[3] < len(t) else (r[3],)),) + r[4:] for r in t)
-
+def records(o, privileged=False):
+    """Compare full records, resolving sub-token ownership independently of row order."""
+    ints = [tuple(row) for row in o.tok_ints.tolist()]
+    features = [row.tobytes() for row in o.tok_feats]
+    priv = [row.tobytes() if privileged else b"" for row in o.tok_priv]
+    return sorted(
+        (row[:3] + row[4:],
+         (ints[row[3]][:3] + ints[row[3]][4:], features[row[3]], priv[row[3]])
+         if row[0] != 4 and 0 <= row[3] < len(ints) else ((row[3],), b"", b""),
+         features[i], priv[i])
+        for i, row in enumerate(ints)
+    )
 
 def public(o):
     """A frame without its privileged block (all zeros without "privileged", left out to be safe)."""
@@ -75,9 +82,9 @@ class Engine:
         cid = self.vocab["CARD." + CARD]
         return tuple(int(t[4]) for t in o.tok_ints if t[1] == cid and t[2] == Zone.DRAW)
 
-    def frames(self, seed, snap, flag):
+    def frames(self, seed, snap, flag, privileged=False):
         spec = dict(SPEC, seed=seed, player_snapshot=snap)
-        r = {"op": "reset", "mode": "combat", "spec": spec}
+        r = {"op": "reset", "mode": "combat", "spec": spec, "privileged": privileged}
         if flag is not None:
             r["canonical_draw"] = flag
         first = parse(self.req(r))
@@ -129,6 +136,21 @@ class CanonicalDrawTest(unittest.TestCase):
             self.assertEqual(records(a), records(b))
             self.assertEqual(a.tok_ints.shape, b.tok_ints.shape)
             self.assertTrue(np.array_equal(a.cand_ints[:, 0], b.cand_ints[:, 0]))
+
+
+    def test_flag_retains_privileged_positions_and_ownership(self):
+        off = self.e.frames(self.seed, self.snap, False, privileged=True)
+        on = self.e.frames(self.seed, self.snap, True, privileged=True)
+        self.assertTrue(any(np.any(o.tok_priv) for o in off))
+        self.assertEqual(len({public(o) for o in self.e.frames(self.seed, self.snap, True)}), 1)
+        for a, b in zip(off, on):
+            self.assertEqual(records(a, privileged=True), records(b, privileged=True))
+
+    def test_false_and_unset_are_identical_after_true_reset(self):
+        unset = self.e.frames(self.seed, self.snap, None)
+        self.e.frames(self.seed, self.snap, True)
+        explicit_false = self.e.frames(self.seed, self.snap, False)
+        self.assertEqual(list(map(public, unset)), list(map(public, explicit_false)))
 
 
 if __name__ == "__main__":
