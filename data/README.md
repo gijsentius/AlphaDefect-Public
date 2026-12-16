@@ -23,6 +23,8 @@ Everything here can be analyzed without the game. File names in Chinese are kept
 | `history/branches.txt` | Branches of the working repository at export time. |
 | `scripts/` | The scripts that produced the CSVs and the figures in `docs/img/`. |
 
+The [potion opportunity audit](potion_opportunities.md) uses the separately published Defect replays to locate full-slot choices and measure subsequent pickups.
+
 Seed lists for the P1 and W1 pools are in `tools/remote/seed_pool*.json`; RT, TEST, CF and HO seeds are generated names (`RT0000`–`RT0999`, …).
 
 Not included (size or sensitivity): raw per-run JSONL of every test (~10 MB per test), replays (16 GB), the 1.2 GB raw learner log, value-probe raw archives, solver outputs, and anything containing game files or art.
