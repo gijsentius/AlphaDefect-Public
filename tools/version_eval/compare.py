@@ -1,6 +1,9 @@
 """Compare a version_eval run with the upstream per-seed baselines, paired by seed.
 
-Usage: python tools/version_eval/compare.py out/version_eval/game-v0.115.0
+Usage: python tools/version_eval/compare.py out/version_eval/game-v0.116.0 [--baseline out/version_eval/game-v0.115.0]
+
+Without --baseline, compares with upstream's published per-seed results; with it, with an earlier version_eval run
+(same seeds, so every character pairs).
 """
 import csv, json, math, sys
 from pathlib import Path
@@ -35,16 +38,26 @@ def mcnemar_p(b: int, c: int) -> float:
     return min(1.0, 2 * tail)
 
 
+def load_run(char_dir: Path) -> dict[str, bool]:
+    return {r["seed"]: bool(r["win"]) for f in sorted(char_dir.glob("runs_s*.jsonl")) for r in map(json.loads, f.read_text().splitlines()) if r}
+
+
 def main() -> None:
-    run_dir = Path(sys.argv[1])
+    args = sys.argv[1:]
+    baseline_dir = Path(args.pop(args.index("--baseline") + 1)) if "--baseline" in args else None
+    if baseline_dir:
+        args.remove("--baseline")
+    run_dir = Path(args[0])
     print(f"{'character':<12} {'new':>11} {'95% CI':>13} {'baseline':>18} {'diff':>6} {'only new/only old':>18} {'p':>7}")
     for char, (rel, base_ver, paired) in BASELINES.items():
-        files = sorted((run_dir / char).glob("runs_s*.jsonl"))
-        if not files:
+        new = load_run(run_dir / char)
+        if not new:
             continue
-        new = {r["seed"]: bool(r["win"]) for f in files for r in map(json.loads, f.read_text().splitlines()) if r}
-        with open(ROOT / rel) as fh:
-            old = {r["seed"]: r["win"] == "1" for r in csv.DictReader(fh)}
+        if baseline_dir:
+            old, base_ver, paired = load_run(baseline_dir / char), baseline_dir.name.removeprefix("game-"), True
+        else:
+            with open(ROOT / rel) as fh:
+                old = {r["seed"]: r["win"] == "1" for r in csv.DictReader(fh)}
         n, k = len(new), sum(new.values())
         lo, hi = wilson(k, n)
         common = [s for s in new if s in old]
